@@ -20,7 +20,7 @@ class QtIntegrationTests(unittest.TestCase):
         for _ in range(12):
             w.advance()
         w.compare_button.click()
-        self.assertEqual(w.comparison.item(1, 1).toolTip(), 'Sin datos en este instante')
+        self.assertEqual(w.comparison.item(1, 1).toolTip(), 'Escenario sin ejecutar')
         self.assertEqual(self.comparison_values(w)[1][1:], ('0.0', '0', '0.0'))
         w.scenario.setCurrentIndex(1)
         for _ in range(12):
@@ -34,6 +34,26 @@ class QtIntegrationTests(unittest.TestCase):
         w.slider.setValue(9)
         self.assertEqual(self.comparison_values(w), results_at_nine)
         self.assertEqual(w.controller.simulator.current_tick, 12)
+
+    def test_comparison_respects_runs_recorded_before_opening_analysis(self):
+        w = self.window
+        w.scenario.setCurrentIndex(1)
+        for _ in range(12):
+            w.advance()
+        w.scenario.setCurrentIndex(2)
+        for _ in range(30):
+            w.advance()
+        w.select_page('analysis')
+        w.compare_button.click()
+        self.assertEqual(self.comparison_values(w)[1][1:], ('—', '—', '—'))
+        self.assertIn('12 min', w.comparison.item(1, 1).toolTip())
+        self.assertNotEqual(self.comparison_values(w)[2][1], '—')
+        w.slider.setValue(12)
+        at_twelve = self.comparison_values(w)
+        self.assertEqual(at_twelve[1][1], '6.5')
+        for tick in (30, 2, 15, 12):
+            w.slider.setValue(tick)
+        self.assertEqual(self.comparison_values(w), at_twelve)
 
     @staticmethod
     def comparison_values(window):

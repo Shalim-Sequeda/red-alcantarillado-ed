@@ -199,7 +199,7 @@ class HydroWindow(QMainWindow):
             a=label('','muted'); b=label('','detailValue',True); b.setAlignment(Qt.AlignmentFlag.AlignRight|Qt.AlignmentFlag.AlignVCenter); self.detail_grid.addWidget(a,i,0); self.detail_grid.addWidget(b,i,1); self.detail_cells.append((a,b))
             a.hide(); b.hide()
         scroll.setWidget(content); d.addWidget(scroll,1); self.inspect_stack.addWidget(detail)
-        critical=QWidget(); c=layout(critical,spacing=8); c.addWidget(label('Mayor demanda / capacidad','section')); self.crit_table=QTableWidget(0,3); self.crit_table.setHorizontalHeaderLabels(['Tubería','Demanda','Estado']); self.crit_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch); self.crit_table.verticalHeader().hide(); self.crit_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers); c.addWidget(self.crit_table); self.inspect_stack.addWidget(critical)
+        critical=QWidget(); c=layout(critical,spacing=8); c.addWidget(label('Tuberías por encima del 75 %','section')); self.crit_table=QTableWidget(0,4); self.crit_table.setHorizontalHeaderLabels(['Tubería','Uso','Demanda','Estado']); self.crit_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch); self.crit_table.verticalHeader().hide(); self.crit_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers); c.addWidget(self.crit_table); self.inspect_stack.addWidget(critical)
         card=QWidget(); p=layout(card,margins=(4,7,4,7),spacing=4); p.addWidget(label('Escenario de precipitación','section'))
         self.scenario=QComboBox(); self.scenario.currentIndexChanged.connect(self.scenario_changed); p.addWidget(self.scenario)
         opts=QWidget(); o=layout(opts,True,spacing=10)
@@ -352,9 +352,15 @@ class HydroWindow(QMainWindow):
         q=rational_method(g.runoff_coefficient,info['intensity_mmh'],g.drainage_area)
         discharge = snap.node_states[g.sink][5]
         for key,value in {'rain':f'{q:.3f} m³/s','in':f'{snap.total_inflow:,.1f} m³','out':f'{discharge:,.3f} m³/s','transit':f'{snap.transit_volume:,.1f} m³','events':str(snap.pending_events),'over':str(len(snap.overloaded_pipes())),'mass':f'{100-snap.mass_error:.2f} %'}.items(): self.metrics[key].setText(value)
-        rows=sim.get_critical_pipes_sorted(snap.tick)[:5]; self.crit_table.setRowCount(len(rows))
-        for i,(pid,_q,util,_c) in enumerate(rows):
-            for j,text in enumerate([pid,f'{util:.1f} %','Sobrecarga' if util>100 else 'En uso']): self.crit_table.setItem(i,j,QTableWidgetItem(text))
+        self.metrics['mass'].setToolTip(f'Error de conservación: {snap.mass_error:.3g} %')
+        rows = [row for row in sim.get_critical_pipes_sorted(snap.tick) if row[2] > 75]
+        self.crit_table.setRowCount(len(rows))
+        for i, (pid, flow, demand, _) in enumerate(rows):
+            utilization = g.get_pipe(pid).transport_utilization(flow)
+            values = (pid, f'{utilization:.0f} %', f'{demand:.0f} %',
+                      'Excedida' if demand > 100 else 'Al límite')
+            for j, text in enumerate(values):
+                self.crit_table.setItem(i, j, QTableWidgetItem(text))
         if self.selected: self.update_details()
         self.refresh_comparison()
 
@@ -425,21 +431,28 @@ class HydroWindow(QMainWindow):
         if not self.comparison_active:
             return
         snapshot = self.controller.snapshot
-        recorded = self.controller.scenario_snapshots_at(snapshot.elapsed_seconds)
+        runs = self.controller.scenario_runs()
+        recorded = self.controller.scenario_snapshots_at(snapshot.elapsed_seconds, runs)
         scenarios = sorted(self.controller.graph.scenarios.items())
         self.comparison.setRowCount(len(scenarios))
         for row, (scenario, info) in enumerate(scenarios):
             result = recorded.get(scenario)
-            values = (f"{info['intensity_mmh']:g}",
-                      f'{result.total_outflow:.1f}' if result else '0.0',
-                      str(len(result.overloaded_pipes())) if result else '0',
-                      f'{sum(state[1] for state in result.node_states.values()):.1f}' if result else '0.0')
-            for column, value in enumerate(values):
+            run = runs.get(scenario)
+            if result is not None:
+                values = (f'{result.total_outflow:.1f}', str(len(result.overloaded_pipes())),
+                          f'{sum(state[1] for state in result.node_states.values()):.1f}')
+            else:
+                values = ('—', '—', '—') if run is not None else ('0.0', '0', '0.0')
+            for column, value in enumerate((f"{info['intensity_mmh']:g}", *values)):
                 cell = QTableWidgetItem(value)
                 cell.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 if result is None:
                     cell.setForeground(QColor(COLORS['muted']))
-                    cell.setToolTip('Sin datos en este instante')
+                    if run is None:
+                        cell.setToolTip('Escenario sin ejecutar')
+                    else:
+                        last = run.current_tick * run.DELTA_T_SECONDS / 60
+                        cell.setToolTip(f'Sin registro en este instante. Último registro: {last:g} min')
                 self.comparison.setItem(row, column, cell)
         self.comparison_space.hide()
         self.comparison.show()

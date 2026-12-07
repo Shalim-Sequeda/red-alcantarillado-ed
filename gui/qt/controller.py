@@ -52,12 +52,18 @@ class SimulationController:
             runs.append((self.path, self.simulator))
         return runs
 
-    def scenario_snapshots_at(self, elapsed_seconds):
-        results = {}
+    def scenario_runs(self):
+        """Devuelve la corrida más reciente de cada escenario de la red activa."""
+        runs = {}
         for _, sim in reversed(self.session_runs()):
-            if sim.graph is not self.graph or sim.scenario in results:
-                continue
+            if sim.graph is self.graph:
+                runs.setdefault(sim.scenario, sim)
+        return runs
+
+    def scenario_snapshots_at(self, elapsed_seconds, runs=None):
+        results = {}
+        for scenario, sim in (self.scenario_runs() if runs is None else runs).items():
             tick = elapsed_seconds / sim.DELTA_T_SECONDS
             if tick.is_integer() and tick <= sim.current_tick:
-                results[sim.scenario] = sim.get_snapshot_at(int(tick))
+                results[scenario] = sim.get_snapshot_at(int(tick))
         return results
