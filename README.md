@@ -1,5 +1,11 @@
 # Simulador de Ciudad Bicentenario
 
+Activa **Comparar escenarios** una vez por simulación. La tabla sigue el tiempo
+consultado y conserva en memoria los resultados de cada instante calculado.
+En Reportes puedes guardar el instante seleccionado o el historial completo.
+Excel (.xlsx) incluye una tabla con filtros. El CSV usa punto y coma, coma
+decimal y UTF-8 con BOM para Excel configurado en español.
+
 Aplicación académica de estructuras de datos para explorar el transporte simplificado de escorrentía por la red. Requiere Python 3.11 y las dependencias de `requirements.txt`.
 
 ```powershell

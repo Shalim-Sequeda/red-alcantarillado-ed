@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.model.hydrology import rational_method
-from core.simulation.comparison import compare_scenarios
+from core.simulation.comparison import ScenarioTimeline
 from gui.qt.controller import SimulationController
 from gui.qt.design import COLORS, STYLE, brand_icon, icon
 from gui.qt.network import NetworkCanvas
@@ -210,11 +210,11 @@ class HydroWindow(QMainWindow):
         self.walk_info=label('Selecciona un recorrido.','accent',True); box.addWidget(self.walk_info); self.walk_seq=label('','muted',True); self.walk_seq.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse); box.addWidget(self.walk_seq); box.addStretch()
 
     def _build_analysis(self):
-        box=self.add_page('analysis'); box.addWidget(label('Análisis hidráulico','section')); box.addWidget(label('Compara los cinco escenarios con copias independientes de la red.','muted',True)); box.addWidget(button('Comparar escenarios',self.compare,'analysis',name='primary'))
+        box=self.add_page('analysis'); box.addWidget(label('Análisis hidráulico','section')); self.compare_button=button('Comparar escenarios',self.compare,'analysis',name='primary'); box.addWidget(self.compare_button)
         self.secondary_metrics={}
         for key,title in [('transit','Volumen en tuberías'),('events','Eventos en tránsito'),('over','Tuberías sobrecargadas')]:
             row=QWidget(); r=layout(row,True,spacing=8); r.addWidget(label(title,'muted')); r.addStretch(); value=label('—','accent'); r.addWidget(value); box.addWidget(row); self.secondary_metrics[key]=value
-        self.compare_info=label('Sin comparación ejecutada.','muted',True); box.addWidget(self.compare_info)
+        self.compare_info=label('','muted',True); box.addWidget(self.compare_info)
         self.comparison = QTableWidget(0,4)
         self.comparison.setHorizontalHeaderLabels(['Lluvia\nmm/h','PTAR\nm³','Tramos\n>100 %','Desborde\nm³'])
         header = self.comparison.horizontalHeader()
@@ -235,10 +235,10 @@ class HydroWindow(QMainWindow):
         self.report_context=label('','accent',True); box.addWidget(self.report_context); box.addSpacing(4)
         instant=panel('subpanel'); il=layout(instant,margins=(12,12,12,12),spacing=7)
         il.addWidget(label('Estado del instante','section')); il.addWidget(label('Tuberías, caudales y utilización del tiempo seleccionado.','muted',True))
-        il.addWidget(button('Exportar instante CSV',lambda:self.export(False),'report')); box.addWidget(instant)
+        il.addWidget(button('Exportar instante',lambda:self.export(False),'report')); box.addWidget(instant)
         history=panel('subpanel'); hl=layout(history,margins=(12,12,12,12),spacing=7)
         hl.addWidget(label('Historial de simulación','section')); hl.addWidget(label('Evolución temporal, descargas, sobrecargas y balance.','muted',True))
-        hl.addWidget(button('Exportar historial CSV',lambda:self.export(True),'report')); box.addWidget(history); box.addStretch()
+        hl.addWidget(button('Exportar historial',lambda:self.export(True),'report')); box.addWidget(history); box.addStretch()
 
     def _build_settings(self):
         box=self.add_page('settings'); box.addWidget(label('Configuración','section'))
@@ -347,6 +347,7 @@ class HydroWindow(QMainWindow):
         for i,(pid,_q,util,_c) in enumerate(rows):
             for j,text in enumerate([pid,f'{util:.1f} %','Sobrecarga' if util>100 else 'En uso']): self.crit_table.setItem(i,j,QTableWidgetItem(text))
         if self.selected: self.update_details()
+        self.refresh_comparison()
 
     def clear_details(self):
         self.detail_icon.clear()
@@ -402,52 +403,81 @@ class HydroWindow(QMainWindow):
         self.poll.stop()
         if self.comparison_future is not None:
             self.comparison_future.cancel()
-        self.comparison_future=None
+        self.comparison_future = None
+        self.comparison_timeline = None
+        self.comparison_cache = {}
+        self.comparison_tick = None
         self.comparison.setRowCount(0)
         self.comparison.hide()
         self.comparison_space.show()
-        self.compare_info.setText('Sin comparación ejecutada.')
+        self.compare_info.clear()
+        self.compare_button.setEnabled(True)
 
     def compare(self):
-        if self.comparison_future and not self.comparison_future.done(): return
-        self.pause_sim()
-        sim = self.controller.simulator
+        if self.comparison_timeline is None:
+            sim = self.controller.simulator
+            graph = self.controller.comparison_graph()
+            self.comparison_timeline = ScenarioTimeline(graph, sim.total_ticks, sim.DELTA_T_SECONDS)
+            self.compare_button.setEnabled(False)
+        self.refresh_comparison()
+
+    def refresh_comparison(self):
+        if self.comparison_timeline is None:
+            return
         snapshot = self.controller.snapshot
-        graph = self.controller.comparison_graph()
-        self.comparison_minutes = snapshot.elapsed_seconds / 60
+        tick = snapshot.tick
+        if tick in self.comparison_cache:
+            if self.comparison_tick != tick:
+                self.show_comparison(snapshot, self.comparison_cache[tick])
+            return
+        self.comparison_tick = None
         self.comparison.hide()
         self.comparison_space.show()
-        self.compare_info.setText(f'Comparando en t = {self.comparison_minutes:g} min…')
-        self.comparison_future = self.pool.submit(
-            compare_scenarios, graph, sim.total_ticks, sim.DELTA_T_SECONDS, target_tick=snapshot.tick,
-        )
-        self.poll.start(100)
+        self.compare_info.setText(f'Calculando · {snapshot.elapsed_seconds / 60:g} min')
+        if self.comparison_future is None:
+            self.comparison_future = self.pool.submit(self.comparison_timeline.extend, tick)
+            self.poll.start(100)
+
     def check_comparison(self):
-        if not self.comparison_future.done(): return
+        if self.comparison_future is None or not self.comparison_future.done():
+            return
         self.poll.stop()
+        future, self.comparison_future = self.comparison_future, None
         try:
-            results=self.comparison_future.result(); self.comparison.setRowCount(len(results))
-            for i,r in enumerate(results):
-                values = (f'{r.intensity:g}', f'{r.sink_volume:.1f}', str(r.overload_count), f'{r.overflow_volume:.1f}')
-                for j, value in enumerate(values):
-                    cell = QTableWidgetItem(value)
-                    cell.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                    self.comparison.setItem(i,j,cell)
-            self.comparison_space.hide()
-            self.comparison.show()
-            self.compare_info.setText(
-                f't = {self.comparison_minutes:g} min. PTAR y desborde acumulados. '
-                'Tramos sobrecargados en ese instante.'
-            )
-        except Exception as e:  # noqa: BLE001 - presentar error del trabajador sin terminar la interfaz
-            self.compare_info.setText(f'No se pudo comparar: {e}')
+            self.comparison_cache.update(future.result())
+        except Exception as e:  # noqa: BLE001 - presentar error del trabajador
+            self.clear_comparison()
+            self.compare_info.setText('No se pudo completar la comparación.')
+            self.compare_info.setToolTip(str(e))
+            return
+        self.refresh_comparison()
+
+    def show_comparison(self, snapshot, results):
+        self.comparison_tick = snapshot.tick
+        self.comparison.setRowCount(len(results))
+        for i, result in enumerate(results):
+            values = (f'{result.intensity:g}', f'{result.sink_volume:.1f}',
+                      str(result.overload_count), f'{result.overflow_volume:.1f}')
+            for j, value in enumerate(values):
+                cell = QTableWidgetItem(value)
+                cell.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                self.comparison.setItem(i, j, cell)
+        self.comparison_space.hide()
+        self.comparison.show()
+        self.compare_info.setText(f'{snapshot.elapsed_seconds / 60:g} min')
+
     def export(self,history):
-        path,_=QFileDialog.getSaveFileName(self,'Guardar reporte','','CSV (*.csv)')
+        name = 'historial' if history else 'instante'
+        path, selected_filter = QFileDialog.getSaveFileName(
+            self, 'Guardar reporte', name, 'Excel (*.xlsx);;CSV (*.csv)',
+        )
         if not path: return
+        if not Path(path).suffix:
+            path += '.csv' if selected_filter.startswith('CSV') else '.xlsx'
         try:
             if history: export_full_history(self.controller.simulator,path)
             else: export_pipes_report(self.controller.simulator,path,self.controller.snapshot.tick)
-            QMessageBox.information(self,'Reporte guardado','El reporte CSV se guardó correctamente.')
+            QMessageBox.information(self,'Reporte guardado','El reporte se guardó correctamente.')
         except OSError as e: QMessageBox.critical(self,'Error al guardar',str(e))
     def closeEvent(self,event):
         self.timer.stop(); self.walk_timer.stop(); self.poll.stop(); self.pool.shutdown(wait=False,cancel_futures=True); super().closeEvent(event)

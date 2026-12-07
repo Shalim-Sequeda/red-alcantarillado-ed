@@ -1,108 +1,93 @@
-"""
-Generador de Reportes Técnicos.
-Exporta análisis de la simulación a CSV.
-Asignatura: Estructuras de Datos - Ciudad Bicentenario
-"""
+"""Informes tabulares de la simulación para Excel y CSV."""
 
 import csv
-import os
-import sys
-from datetime import datetime
+from pathlib import Path
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+from openpyxl import Workbook
+from openpyxl.styles import Alignment
+from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.table import Table, TableStyleInfo
 
 from core.model.hydrology import PRECIPITATION_SCENARIOS
 from core.simulation.simulator import Simulator
 
 
-def export_pipes_report(simulator: Simulator, output_path: str, tick: int | None = None):
-    """
-    Exporta un reporte CSV con el estado de todas las tuberías en un tick.
-    """
-    snapshot = (
-        simulator.get_snapshot_at(tick)
-        if tick is not None
-        else simulator.history.tail_data()
-    )
-    if snapshot is None:
-        print("[Reporte] No hay datos de simulación para exportar.")
+def csv_value(value):
+    if isinstance(value, float):
+        return format(value, '.12g').replace('.', ',')
+    if isinstance(value, str) and value.lstrip().startswith(('=', '+', '-', '@', '\t', '\r', '\n')):
+        return "'" + value
+    return value
+
+
+def write_report(output_path, sheet_name, headers, rows, widths):
+    if Path(output_path).suffix.lower() != '.xlsx':
+        with open(output_path, 'w', newline='', encoding='utf-8-sig') as file:
+            writer = csv.writer(file, delimiter=';')
+            writer.writerow(headers)
+            writer.writerows([csv_value(value) for value in row] for row in rows)
         return
 
-    scenario_info = getattr(simulator.graph, 'scenarios', PRECIPITATION_SCENARIOS).get(simulator.scenario, {})
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    book = Workbook()
+    sheet = book.active
+    sheet.title = sheet_name
+    sheet.append(headers)
+    for row in rows:
+        sheet.append(row)
+        for cell in sheet[sheet.max_row]:
+            if isinstance(cell.value, str):
+                cell.data_type = 's'
+            elif isinstance(cell.value, float):
+                cell.number_format = '#,##0.00##'
+    for column, width in enumerate(widths, 1):
+        sheet.column_dimensions[get_column_letter(column)].width = width
+    for cell in sheet[1]:
+        cell.alignment = Alignment(vertical='center', wrap_text=True)
+    sheet.row_dimensions[1].height = 30
+    sheet.freeze_panes = 'A2'
+    sheet.sheet_view.showGridLines = False
+    table = Table(displayName='Resultados', ref=sheet.dimensions)
+    table.tableStyleInfo = TableStyleInfo(name='TableStyleMedium2', showRowStripes=True)
+    sheet.add_table(table)
+    book.save(output_path)
 
-    with open(output_path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f)
 
-        # Encabezado del reporte
-        writer.writerow(["# REPORTE DE SIMULACIÓN - RED DE ALCANTARILLADO CIUDAD BICENTENARIO"])
-        writer.writerow(["# Generado:", timestamp])
-        writer.writerow(["# Escenario:", simulator.scenario,
-                          scenario_info.get("label", ""), scenario_info.get("condition", "")])
-        writer.writerow(["# Tiempo (minutos):", snapshot.elapsed_seconds / 60])
-        writer.writerow(["# Volumen total lluvia inyectado (acum.):", f"{snapshot.total_inflow:.2f} m³"])
-        writer.writerow(["# Volumen total descargado en PTAR (acum.):", f"{snapshot.total_outflow:.2f} m³"])
-        writer.writerow(["# Error conservación de masa:", f"{snapshot.mass_error:.4f}%"])
-        writer.writerow(["# Eventos activos en Cola de Prioridad:", snapshot.pending_events])
-        writer.writerow([])
+def scenario_label(simulator):
+    scenarios = getattr(simulator.graph, 'scenarios', PRECIPITATION_SCENARIOS)
+    return scenarios.get(simulator.scenario, {}).get('label', str(simulator.scenario))
 
-        # Tabla de tuberías ordenadas por utilización
-        sorted_pipes = simulator.get_critical_pipes_sorted(tick)
-        writer.writerow(["TUBERÍA", "Q transportado (m³/s)", "Utilización (%)", "Demanda/capacidad (%)", "Estado de demanda", "Color de demanda", "Tramo", "Diámetro", "Longitud", "Capacidad"])
-        for pipe_id, q, util, color in sorted_pipes:
-            pipe_obj = simulator.graph.get_pipe(pipe_id)
-            if pipe_obj:
-                from_to = f"{pipe_obj.from_node}->{pipe_obj.to_node}"
-                q_max = pipe_obj.q_max
-                diam = pipe_obj.diameter * 100  # a cm
-                length = pipe_obj.length
-            else:
-                from_to = "?"
-                q_max = 0
-                diam = 0
-                length = 0
 
-            if util <= 25:
-                estado = "Baja utilización"
-            elif util <= 50:
-                estado = "Utilización moderada"
-            elif util <= 75:
-                estado = "Utilización alta"
-            elif util <= 100:
-                estado = "Cercana al límite"
-            else:
-                estado = "SOBRECARGA"
+def export_pipes_report(simulator: Simulator, output_path: str, tick: int | None = None):
+    snapshot = simulator.history.tail_data() if tick is None else simulator.get_snapshot_at(tick)
+    scenario = scenario_label(simulator)
 
-            utilization = pipe_obj.transport_utilization(q) if pipe_obj else 0.0
-            writer.writerow([
-                pipe_id, f"{q:.6f}", f"{utilization:.2f}", f"{util:.2f}", estado, color,
-                from_to, f"D={diam:.1f}cm", f"L={length:.1f}m", f"Q_max={q_max:.4f}"
-            ])
+    def rows():
+        for pipe_id, flow, demand, _ in simulator.get_critical_pipes_sorted(snapshot.tick):
+            pipe = simulator.graph.get_pipe(pipe_id)
+            yield (scenario, snapshot.elapsed_seconds / 60, pipe_id, pipe.from_node, pipe.to_node,
+                   flow, pipe.q_max, pipe.transport_utilization(flow), demand,
+                   'Sobrecarga' if demand > 100 else 'En servicio', pipe.diameter, pipe.length)
 
-    print(f"[Reporte] Exportado a: {output_path}")
+    write_report(output_path, 'Tuberías', (
+        'Escenario', 'Tiempo (min)', 'Tubería', 'Origen', 'Destino',
+        'Caudal (m³/s)', 'Capacidad (m³/s)', 'Utilización (%)', 'Demanda / capacidad (%)',
+        'Estado', 'Diámetro (m)', 'Longitud (m)',
+    ), rows(), (24, 13, 12, 10, 10, 16, 17, 16, 21, 17, 15, 15))
 
 
 def export_full_history(simulator: Simulator, output_path: str):
-    """
-    Exporta el historial completo de la simulación (todos los ticks) a CSV.
-    """
-    with open(output_path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f)
-        writer.writerow(["Tiempo (min)", "Vol_in_acum (m³)", "Vol_out_acum (m³)",
-                          "Error Masa (%)", "Tuberías Sobrecargadas", "Eventos Cola"])
-
-        for snapshot in simulator.history:
-            overloaded = len(snapshot.overloaded_pipes())
-            writer.writerow([
-                snapshot.elapsed_seconds / 60,
-                f"{snapshot.total_inflow:.2f}",
-                f"{snapshot.total_outflow:.2f}",
-                f"{snapshot.mass_error:.4f}",
-                overloaded,
-                snapshot.pending_events,
-            ])
-
-    print(f"[Reporte] Historial completo exportado a: {output_path}")
+    scenario = scenario_label(simulator)
+    rows = (
+        (scenario, snap.elapsed_seconds / 60, snap.total_inflow, snap.total_outflow,
+         sum(state[1] for state in snap.node_states.values()), snap.transit_volume,
+         snap.mass_error, len(snap.overloaded_pipes()), snap.pending_events)
+        for snap in simulator.history
+    )
+    write_report(output_path, 'Historial', (
+        'Escenario', 'Tiempo (min)', 'Lluvia acumulada (m³)', 'Descarga PTAR (m³)',
+        'Desborde acumulado (m³)', 'Volumen en tuberías (m³)', 'Error de balance (%)',
+        'Tuberías sobrecargadas', 'Eventos en tránsito',
+    ), rows, (24, 13, 23, 21, 23, 23, 21, 23, 21))
 
 
 def print_summary(simulator: Simulator):

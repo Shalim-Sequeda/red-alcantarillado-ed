@@ -14,6 +14,32 @@ from gui.qt.window import HydroWindow
 
 
 class QtIntegrationTests(unittest.TestCase):
+    def test_comparison_follows_history_without_reactivation(self):
+        w = self.window
+        w.select_page('analysis')
+        for _ in range(12):
+            w.advance()
+        w.slider.setValue(9)
+        w.compare_button.click()
+        w.comparison_future.result(timeout=10)
+        w.check_comparison()
+        results_at_nine = self.comparison_values(w)
+        w.slider.setValue(12)
+        w.comparison_future.result(timeout=10)
+        w.check_comparison()
+        self.assertNotEqual(self.comparison_values(w), results_at_nine)
+        for tick in (0, 8, 3, 11, 2, 12, 9):
+            w.slider.setValue(tick)
+            self.assertEqual(w.comparison_tick, tick)
+            self.assertIsNone(w.comparison_future)
+        self.assertEqual(self.comparison_values(w), results_at_nine)
+        self.assertEqual(w.controller.simulator.current_tick, 12)
+
+    @staticmethod
+    def comparison_values(window):
+        table = window.comparison
+        return tuple(tuple(table.item(i, j).text() for j in range(4)) for i in range(table.rowCount()))
+
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
