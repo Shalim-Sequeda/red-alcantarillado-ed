@@ -1,5 +1,4 @@
 """Adaptador entre la interfaz Qt y el motor académico existente."""
-import copy
 from pathlib import Path
 
 from core.model.loader import load_graph, validate_graph
@@ -12,6 +11,7 @@ class SimulationController:
         self.simulator = None
         self.snapshot = None
         self.path = None
+        self.completed_runs = []
 
     def load(self, path):
         graph=load_graph(str(path))
@@ -19,6 +19,7 @@ class SimulationController:
             raise ValueError('La red no supera la validación de conectividad y ciclos.')
         sim=Simulator(graph,scenario=3,total_ticks=120,delta_t_seconds=60)
         sim.reset()
+        self.archive_run()
         self.graph,self.simulator,self.snapshot,self.path=graph,sim,sim.history.tail_data(),str(path)
 
     def load_default(self):
@@ -29,6 +30,7 @@ class SimulationController:
         if duration<=0 or interval<=0 or duration*60%interval:
             raise ValueError('La duración debe ser positiva y divisible por el intervalo.')
         sim=Simulator(self.graph, scenario=scenario,total_ticks=duration*60//interval,delta_t_seconds=interval)
+        self.archive_run()
         sim.reset(); self.simulator=sim; self.snapshot=sim.history.tail_data()
         return self.snapshot
 
@@ -40,5 +42,22 @@ class SimulationController:
         self.snapshot=self.simulator.get_snapshot_at(tick)
         return self.snapshot
 
-    def comparison_graph(self):
-        return copy.deepcopy(self.graph)
+    def archive_run(self):
+        if self.simulator is not None and self.simulator.current_tick:
+            self.completed_runs.append((self.path, self.simulator))
+
+    def session_runs(self):
+        runs = self.completed_runs.copy()
+        if self.simulator is not None and self.simulator.current_tick:
+            runs.append((self.path, self.simulator))
+        return runs
+
+    def scenario_snapshots_at(self, elapsed_seconds):
+        results = {}
+        for _, sim in reversed(self.session_runs()):
+            if sim.graph is not self.graph or sim.scenario in results:
+                continue
+            tick = elapsed_seconds / sim.DELTA_T_SECONDS
+            if tick.is_integer() and tick <= sim.current_tick:
+                results[sim.scenario] = sim.get_snapshot_at(int(tick))
+        return results

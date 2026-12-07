@@ -92,6 +92,21 @@ def export_full_history(simulator: Simulator, output_path: str):
     ), rows, (24, 13, 23, 21, 23, 23, 21, 23, 21))
 
 
+def export_session_history(runs, output_path):
+    rows = (
+        (number, Path(path).name, scenario_label(simulator), snap.elapsed_seconds / 60,
+         snap.total_inflow, snap.total_outflow, sum(state[1] for state in snap.node_states.values()),
+         snap.transit_volume, snap.mass_error, len(snap.overloaded_pipes()), snap.pending_events)
+        for number, (path, simulator) in enumerate(runs, 1)
+        for snap in simulator.history
+    )
+    write_report(output_path, 'Sesión', (
+        'Corrida', 'Red', 'Escenario', 'Tiempo (min)', 'Lluvia acumulada (m³)',
+        'Descarga PTAR (m³)', 'Desborde acumulado (m³)', 'Volumen en tuberías (m³)',
+        'Error de balance (%)', 'Tuberías sobrecargadas', 'Eventos en tránsito',
+    ), rows, (11, 26, 23, 13, 23, 21, 23, 23, 21, 23, 21))
+
+
 def print_summary(simulator: Simulator):
     """Imprime un resumen en consola del estado actual de la simulación."""
     snap = simulator.history.tail_data()

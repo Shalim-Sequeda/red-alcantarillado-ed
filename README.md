@@ -1,10 +1,13 @@
 # Simulador de Ciudad Bicentenario
 
-Activa **Comparar escenarios** una vez por simulación. La tabla sigue el tiempo
-consultado y conserva en memoria los resultados de cada instante calculado.
-En Reportes puedes guardar el instante seleccionado o el historial completo.
-Excel (.xlsx) incluye una tabla con filtros. El CSV usa punto y coma, coma
-decimal y UTF-8 con BOM para Excel configurado en español.
+Al abrir, usa **Cargar red** para elegir el XLSX o el CSV. Activa **Comparar
+escenarios** una vez. La tabla sigue el tiempo consultado y usa las corridas
+ejecutadas de la red activa. Las filas sin registro en ese instante muestran
+ceros atenuados. Si un escenario tiene varias corridas, se usa la última que
+registró ese instante. En Reportes, **Instante** exporta el detalle de las
+tuberías de la corrida actual. **Historial** exporta las corridas de la sesión,
+separadas por número de corrida. Excel (.xlsx) incluye una tabla con filtros.
+El CSV se abre en Excel con las columnas separadas.
 
 Aplicación académica de estructuras de datos para explorar el transporte simplificado de escorrentía por la red. Requiere Python 3.11 y las dependencias de `requirements.txt`.
 

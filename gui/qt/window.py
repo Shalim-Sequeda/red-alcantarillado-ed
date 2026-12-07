@@ -1,6 +1,5 @@
 """Ventana principal Qt de HydroFlow. El cálculo permanece en core/."""
 import sys
-from concurrent.futures import ThreadPoolExecutor
 from itertools import pairwise
 from pathlib import Path
 
@@ -30,11 +29,10 @@ from PySide6.QtWidgets import (
 )
 
 from core.model.hydrology import rational_method
-from core.simulation.comparison import ScenarioTimeline
 from gui.qt.controller import SimulationController
 from gui.qt.design import COLORS, STYLE, brand_icon, icon
 from gui.qt.network import NetworkCanvas
-from reports.reporter import export_full_history, export_pipes_report
+from reports.reporter import export_pipes_report, export_session_history
 
 
 def label(text='', name='', wrap=False):
@@ -90,16 +88,23 @@ class HydroWindow(QMainWindow):
         self.resize(min(1366, available.width()), min(768, available.height()))
         self.setMinimumSize(1080,650)
         self.setStyleSheet(STYLE)
-        self.controller=SimulationController(); self.controller.load_default()
+        self.controller=SimulationController()
+        self.comparison_active = False
         self.selected=None; self.walk=[]; self.walk_step=0
         self.timer=QTimer(self); self.timer.timeout.connect(self.advance)
         self.walk_timer=QTimer(self); self.walk_timer.timeout.connect(self.animate_walk)
-        self.pool=ThreadPoolExecutor(max_workers=1,thread_name_prefix='comparacion')
-        self.comparison_future=None
-        self.poll=QTimer(self); self.poll.timeout.connect(self.check_comparison)
         self._build()
-        self.populate_network()
-        self.render_snapshot(self.controller.snapshot)
+        self.network_status_text.setText('Sin red cargada')
+        self.network_status_dot.setStyleSheet('background:#68798b; border-radius:4px;')
+        self.set_network_controls(False)
+
+    def set_network_controls(self, loaded):
+        self.search.setEnabled(loaded)
+        self.search_button.setEnabled(loaded)
+        self.context.setEnabled(loaded)
+        self.timeline_controls.setEnabled(loaded)
+        for key, control in self.nav.items():
+            control.setEnabled(loaded or key == 'simulation')
 
     def _build(self):
         root=QWidget(); root.setObjectName('root'); self.setCentralWidget(root); shell=layout(root,True)
@@ -117,12 +122,14 @@ class HydroWindow(QMainWindow):
         control_height = 36
         status=panel('networkStatus'); status.setFixedHeight(control_height); status_row=layout(status,True,margins=(8,0,8,0),spacing=6)
         dot=QLabel(); dot.setFixedSize(9,9); dot.setStyleSheet('background:#24dc73; border-radius:4px;')
-        status_row.addWidget(dot); status_row.addWidget(label('Red cargada'))
+        self.network_status_dot = dot
+        self.network_status_text = label('Red cargada')
+        status_row.addWidget(dot); status_row.addWidget(self.network_status_text)
         self.net_status=status; h.addWidget(status)
         self.search=QLineEdit(); self.search.setPlaceholderText('Buscar ID'); self.search.setMaximumWidth(115); self.search.returnPressed.connect(self.search_item)
-        search_button = button('Buscar', self.search_item, 'search', name='headerSearch')
+        self.search_button = button('Buscar', self.search_item, 'search', name='headerSearch')
         load_button = button('Cargar red', self.load_dialog, 'upload', name='headerLoad')
-        for control in (self.search, search_button, load_button):
+        for control in (self.search, self.search_button, load_button):
             control.setFixedHeight(control_height)
             h.addWidget(control)
         body=QWidget(); mid=layout(body,True,spacing=12); area.addWidget(body,1)
@@ -150,7 +157,7 @@ class HydroWindow(QMainWindow):
         self.page_index={}
         self._build_inspection(); self._build_topology(); self._build_analysis(); self._build_reports(); self._build_settings()
         console=panel('console'); console_layout=layout(console); area.addWidget(console)
-        timeline=QWidget(); tl=layout(timeline,True,margins=(12,8,12,8),spacing=6); console_layout.addWidget(timeline)
+        timeline=QWidget(); self.timeline_controls=timeline; tl=layout(timeline,True,margins=(12,8,12,8),spacing=6); console_layout.addWidget(timeline)
         timebox=QWidget(); tb=layout(timebox); tb.addWidget(label('Tiempo de simulación','muted')); self.time=label('0 / 120 min','section'); tb.addWidget(self.time); tl.addWidget(timebox); tl.addSpacing(8)
         self.play=button('',self.start,'play','Iniciar o reanudar simulación','primary'); tl.addWidget(self.play)
         self.pause=button('',self.pause_sim,'pause','Pausar simulación'); self.pause.setEnabled(False); tl.addWidget(self.pause)
@@ -237,7 +244,7 @@ class HydroWindow(QMainWindow):
         il.addWidget(label('Estado del instante','section')); il.addWidget(label('Tuberías, caudales y utilización del tiempo seleccionado.','muted',True))
         il.addWidget(button('Exportar instante',lambda:self.export(False),'report')); box.addWidget(instant)
         history=panel('subpanel'); hl=layout(history,margins=(12,12,12,12),spacing=7)
-        hl.addWidget(label('Historial de simulación','section')); hl.addWidget(label('Evolución temporal, descargas, sobrecargas y balance.','muted',True))
+        hl.addWidget(label('Historial de la sesión','section')); hl.addWidget(label('Todos los instantes de las corridas de esta sesión.','muted',True))
         hl.addWidget(button('Exportar historial',lambda:self.export(True),'report')); box.addWidget(history); box.addStretch()
 
     def _build_settings(self):
@@ -264,12 +271,15 @@ class HydroWindow(QMainWindow):
 
     def populate_network(self):
         self.clear_comparison()
+        self.network_status_text.setText('Red cargada')
+        self.network_status_dot.setStyleSheet('background:#24dc73; border-radius:4px;')
+        self.set_network_controls(True)
         g=self.controller.graph; self.canvas.set_network(g)
         counts=f'{g.pipe_count()} tuberías · {g.node_count()} pozos'
         self.net_status.setToolTip(counts); self.net_status.setAccessibleName(f'Red cargada. {counts}')
         self.scenario.blockSignals(True); self.scenario.clear()
         for sid,info in sorted(g.scenarios.items()): self.scenario.addItem(f"{info['label']}  ·  {info['intensity_mmh']:g} mm/h",sid)
-        self.scenario.setCurrentIndex(2); self.scenario.blockSignals(False)
+        self.scenario.setCurrentIndex(self.scenario.findData(self.controller.simulator.scenario)); self.scenario.blockSignals(False)
         self.origin.clear(); self.origin.addItems(sorted((n.node_id for n in g.all_nodes()),key=lambda x:(not x.isdigit(),int(x) if x.isdigit() else x)))
         self.clear_walk()
         self.choose('node', g.sources[0])
@@ -294,7 +304,6 @@ class HydroWindow(QMainWindow):
         self.pause_sim()
         try:
             snap=self.controller.reset(self.scenario.currentData(),self.duration.value(),self.interval.value())
-            self.clear_comparison()
             self.render_snapshot(snap)
             return True
         except ValueError as e:
@@ -400,13 +409,7 @@ class HydroWindow(QMainWindow):
         self.canvas.visit_order=path; self.canvas.update(); self.walk_info.setText(f'Retardo máximo estimado: {delay*self.controller.simulator.DELTA_T_SECONDS/60:g} min'); self.walk_seq.setText(' → '.join(path))
 
     def clear_comparison(self):
-        self.poll.stop()
-        if self.comparison_future is not None:
-            self.comparison_future.cancel()
-        self.comparison_future = None
-        self.comparison_timeline = None
-        self.comparison_cache = {}
-        self.comparison_tick = None
+        self.comparison_active = False
         self.comparison.setRowCount(0)
         self.comparison.hide()
         self.comparison_space.show()
@@ -414,59 +417,39 @@ class HydroWindow(QMainWindow):
         self.compare_button.setEnabled(True)
 
     def compare(self):
-        if self.comparison_timeline is None:
-            sim = self.controller.simulator
-            graph = self.controller.comparison_graph()
-            self.comparison_timeline = ScenarioTimeline(graph, sim.total_ticks, sim.DELTA_T_SECONDS)
-            self.compare_button.setEnabled(False)
+        self.comparison_active = True
+        self.compare_button.setEnabled(False)
         self.refresh_comparison()
 
     def refresh_comparison(self):
-        if self.comparison_timeline is None:
+        if not self.comparison_active:
             return
         snapshot = self.controller.snapshot
-        tick = snapshot.tick
-        if tick in self.comparison_cache:
-            if self.comparison_tick != tick:
-                self.show_comparison(snapshot, self.comparison_cache[tick])
-            return
-        self.comparison_tick = None
-        self.comparison.hide()
-        self.comparison_space.show()
-        self.compare_info.setText(f'Calculando · {snapshot.elapsed_seconds / 60:g} min')
-        if self.comparison_future is None:
-            self.comparison_future = self.pool.submit(self.comparison_timeline.extend, tick)
-            self.poll.start(100)
-
-    def check_comparison(self):
-        if self.comparison_future is None or not self.comparison_future.done():
-            return
-        self.poll.stop()
-        future, self.comparison_future = self.comparison_future, None
-        try:
-            self.comparison_cache.update(future.result())
-        except Exception as e:  # noqa: BLE001 - presentar error del trabajador
-            self.clear_comparison()
-            self.compare_info.setText('No se pudo completar la comparación.')
-            self.compare_info.setToolTip(str(e))
-            return
-        self.refresh_comparison()
-
-    def show_comparison(self, snapshot, results):
-        self.comparison_tick = snapshot.tick
-        self.comparison.setRowCount(len(results))
-        for i, result in enumerate(results):
-            values = (f'{result.intensity:g}', f'{result.sink_volume:.1f}',
-                      str(result.overload_count), f'{result.overflow_volume:.1f}')
-            for j, value in enumerate(values):
+        recorded = self.controller.scenario_snapshots_at(snapshot.elapsed_seconds)
+        scenarios = sorted(self.controller.graph.scenarios.items())
+        self.comparison.setRowCount(len(scenarios))
+        for row, (scenario, info) in enumerate(scenarios):
+            result = recorded.get(scenario)
+            values = (f"{info['intensity_mmh']:g}",
+                      f'{result.total_outflow:.1f}' if result else '0.0',
+                      str(len(result.overloaded_pipes())) if result else '0',
+                      f'{sum(state[1] for state in result.node_states.values()):.1f}' if result else '0.0')
+            for column, value in enumerate(values):
                 cell = QTableWidgetItem(value)
                 cell.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                self.comparison.setItem(i, j, cell)
+                if result is None:
+                    cell.setForeground(QColor(COLORS['muted']))
+                    cell.setToolTip('Sin datos en este instante')
+                self.comparison.setItem(row, column, cell)
         self.comparison_space.hide()
         self.comparison.show()
         self.compare_info.setText(f'{snapshot.elapsed_seconds / 60:g} min')
 
     def export(self,history):
+        runs = self.controller.session_runs() if history else None
+        if history and not runs:
+            QMessageBox.information(self, 'Historial', 'Todavía no hay corridas en esta sesión.')
+            return
         name = 'historial' if history else 'instante'
         path, selected_filter = QFileDialog.getSaveFileName(
             self, 'Guardar reporte', name, 'Excel (*.xlsx);;CSV (*.csv)',
@@ -475,12 +458,12 @@ class HydroWindow(QMainWindow):
         if not Path(path).suffix:
             path += '.csv' if selected_filter.startswith('CSV') else '.xlsx'
         try:
-            if history: export_full_history(self.controller.simulator,path)
+            if history: export_session_history(runs,path)
             else: export_pipes_report(self.controller.simulator,path,self.controller.snapshot.tick)
             QMessageBox.information(self,'Reporte guardado','El reporte se guardó correctamente.')
         except OSError as e: QMessageBox.critical(self,'Error al guardar',str(e))
     def closeEvent(self,event):
-        self.timer.stop(); self.walk_timer.stop(); self.poll.stop(); self.pool.shutdown(wait=False,cancel_futures=True); super().closeEvent(event)
+        self.timer.stop(); self.walk_timer.stop(); super().closeEvent(event)
 
 
 def launch():

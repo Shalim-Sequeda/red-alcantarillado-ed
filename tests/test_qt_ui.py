@@ -16,22 +16,22 @@ from gui.qt.window import HydroWindow
 class QtIntegrationTests(unittest.TestCase):
     def test_comparison_follows_history_without_reactivation(self):
         w = self.window
-        w.select_page('analysis')
+        w.scenario.setCurrentIndex(0)
         for _ in range(12):
             w.advance()
-        w.slider.setValue(9)
         w.compare_button.click()
-        w.comparison_future.result(timeout=10)
-        w.check_comparison()
+        self.assertEqual(w.comparison.item(1, 1).toolTip(), 'Sin datos en este instante')
+        self.assertEqual(self.comparison_values(w)[1][1:], ('0.0', '0', '0.0'))
+        w.scenario.setCurrentIndex(1)
+        for _ in range(12):
+            w.advance()
+        self.assertFalse(w.compare_button.isEnabled())
+        self.assertEqual(len(w.controller.session_runs()), 2)
+        w.slider.setValue(9)
         results_at_nine = self.comparison_values(w)
         w.slider.setValue(12)
-        w.comparison_future.result(timeout=10)
-        w.check_comparison()
         self.assertNotEqual(self.comparison_values(w), results_at_nine)
-        for tick in (0, 8, 3, 11, 2, 12, 9):
-            w.slider.setValue(tick)
-            self.assertEqual(w.comparison_tick, tick)
-            self.assertIsNone(w.comparison_future)
+        w.slider.setValue(9)
         self.assertEqual(self.comparison_values(w), results_at_nine)
         self.assertEqual(w.controller.simulator.current_tick, 12)
 
@@ -46,6 +46,10 @@ class QtIntegrationTests(unittest.TestCase):
 
     def setUp(self):
         self.window = HydroWindow()
+        self.assertIsNone(self.window.controller.graph)
+        with patch('gui.qt.window.QFileDialog.getOpenFileName',
+                   return_value=('DataSetBicentenario.xlsx', 'Red')):
+            self.window.load_dialog()
         self.window.show()
         self.app.processEvents()
 
