@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.ruff_cache/
+.pytest_cache/
+.venv/
+backups/
+historial_completo_escenario_*.csv
+~$*.docx

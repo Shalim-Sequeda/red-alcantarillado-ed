@@ -1,0 +1,134 @@
+"""Pruebas de integración de la presentación Qt con el motor existente."""
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+os.environ.setdefault('QT_QPA_FONTDIR', r'C:\Windows\Fonts')
+
+from PySide6.QtWidgets import QApplication, QPushButton
+
+from gui.qt.window import HydroWindow
+
+
+class QtIntegrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.window = HydroWindow()
+        self.window.show()
+        self.app.processEvents()
+
+    def tearDown(self):
+        self.window.close()
+        self.app.processEvents()
+
+    def test_navigation_selection_and_walks(self):
+        w = self.window
+        w.choose('node', '6')
+        self.assertEqual(w.origin.currentText(), '6')
+        w.select_page('topology')
+        w.start_walk('BFS')
+        breadth = list(w.walk)
+        w.start_walk('DFS')
+        depth = list(w.walk)
+        self.assertNotEqual(breadth, depth)
+        self.assertEqual(set(breadth), set(depth))
+        w.clear_walk()
+        w.route()
+        self.assertTrue(w.canvas.route_pipes)
+
+    def test_time_controls_and_loaded_values(self):
+        w = self.window
+        self.assertAlmostEqual(w.controller.graph.get_pipe('P57').diameter, 0.3048)
+        w.duration.setValue(10)
+        w.interval.setValue(30)
+        self.assertTrue(w.reset())
+        self.assertEqual(w.controller.simulator.total_ticks, 20)
+        w.advance()
+        self.assertEqual(w.controller.snapshot.tick, 1)
+        w.history_step(-1)
+        self.assertEqual(w.controller.snapshot.tick, 0)
+        w.search.setText('P57')
+        w.search_item()
+        self.assertEqual(w.selected, ('pipe', 'P57'))
+
+    def test_panel_and_window_sizes(self):
+        w = self.window
+        for width, height in ((1366, 768), (1920, 1080)):
+            w.resize(width, height)
+            self.app.processEvents()
+            self.assertGreater(w.canvas.width(), 300)
+            self.assertGreater(w.canvas.height(), 250)
+        w.toggle_context()
+        self.assertTrue(w.context.isHidden())
+        w.toggle_context()
+        self.assertFalse(w.context.isHidden())
+
+    def test_map_tools_keep_space_and_work(self):
+        w = self.window
+        w.resize(1318, 768)
+        self.app.processEvents()
+        self.assertGreater(w.canvas.height(), 430)
+        controls = {item.accessibleName(): item for item in w.map_tools.findChildren(QPushButton)}
+        self.assertEqual(len(controls), 6)
+        controls['Acercar el plano'].click()
+        self.assertGreater(w.canvas.zoom, 1)
+        controls['Ajustar red completa'].click()
+        self.assertEqual(w.canvas.zoom, 1)
+        controls['Mostrar u ocultar panel lateral'].click()
+        self.assertTrue(w.context.isHidden())
+        controls['Mostrar u ocultar panel lateral'].click()
+        self.assertFalse(w.context.isHidden())
+
+    def test_original_graph_geometry_and_connections(self):
+        w = self.window
+        w.resize(1318, 768)
+        self.app.processEvents()
+        w.canvas.grab()
+        self.assertEqual(len(w.canvas._lines), 59)
+        self.assertEqual(len(w.canvas._nodes), 46)
+        self.assertCountEqual(
+            w.canvas.visual_graph.edges(keys=True),
+            [(p.from_node, p.to_node, p.pipe_id) for p in w.controller.graph.all_pipes()],
+        )
+        self.assertEqual(len(w.canvas._label_positions), 59)
+        start = w.canvas._point((465, 455))
+        horizontal = w.canvas._point((565, 455))
+        vertical = w.canvas._point((465, 555))
+        self.assertAlmostEqual(horizontal.x()-start.x(), vertical.y()-start.y())
+
+    def test_views_controls_and_csv_exports(self):
+        w = self.window
+        for page in ('simulation', 'topology', 'analysis', 'reports', 'settings'):
+            w.select_page(page)
+            self.assertEqual(w.pages.currentIndex(), w.page_index[page])
+        self.assertTrue(w.canvas.show_pipe_ids)
+        self.assertTrue(w.pipe_labels.isChecked())
+        w.pipe_labels.click()
+        self.assertFalse(w.canvas.show_pipe_ids)
+        w.pipe_labels.click()
+        self.assertTrue(w.canvas.show_pipe_ids)
+        w.duration.setValue(10)
+        w.interval.setValue(60)
+        w.run_from_setup()
+        self.assertTrue(w.timer.isActive())
+        w.advance()
+        w.pause_sim()
+        self.assertEqual(w.controller.snapshot.tick, 1)
+        with tempfile.TemporaryDirectory() as temp:
+            for history in (False, True):
+                path = Path(temp) / ('history.csv' if history else 'instant.csv')
+                with patch('gui.qt.window.QFileDialog.getSaveFileName', return_value=(str(path), 'CSV')), \
+                     patch('gui.qt.window.QMessageBox.information'):
+                    w.export(history)
+                self.assertTrue(path.is_file())
+                self.assertGreater(path.stat().st_size, 0)
+
+
+if __name__ == '__main__':
+    unittest.main()
