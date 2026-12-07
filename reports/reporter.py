@@ -23,6 +23,8 @@ def csv_value(value):
 def write_report(output_path, sheet_name, headers, rows, widths):
     if Path(output_path).suffix.lower() != '.xlsx':
         with open(output_path, 'w', newline='', encoding='utf-8-sig') as file:
+            # Excel reconoce esta línea como configuración del separador.
+            file.write('sep=;\r\n')
             writer = csv.writer(file, delimiter=';')
             writer.writerow(headers)
             writer.writerows([csv_value(value) for value in row] for row in rows)
